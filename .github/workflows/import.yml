@@ -14,20 +14,65 @@ jobs:
       - name: Importer uniquement la page et ses ressources locales
         run: |
           set -eu
-          mkdir capture
-          cd capture
-          wget --page-requisites --convert-links --no-host-directories --timeout=15 --tries=2 https://leportiqueclub.fr/
-          test -s index.html
-          grep -qi portique index.html
-          test ! -e .github
-          test ! -e .git
-          cd ..
-          test ! -e index.html
-          cp -r capture/* .
-          touch .nojekyll
-          git add .nojekyll index.html
-          for item in capture/*; do git add -- "$(basename "$item")"; done
+          python3 - <<'PY'
+          from pathlib import Path
+          import re, urllib.request
+          def download(path):
+              try:
+                  return urllib.request.urlopen('https://leportiqueclub.fr/'+path, timeout=20).read()
+              except OSError:
+                  return b''
+          fr=Path('index.html').read_text()
+          en=download('en').decode('utf8','replace')
+          pdf=download(re.search('https://leportiqueclub.fr/([^"]+\.pdf)',fr)[1])
+          if pdf.startswith(b'%PDF'):
+              Path('static/planning-2021.pdf').write_bytes(pdf)
+          pages={'index.html':fr}
+          if '<html' in en and 'lang="en' in en and '<nav ' in en and 'static/' in en:
+              pages['en.html']=en
+          for name,h in pages.items():
+              h=re.sub(r'<script\b.*?</script>|<link rel="(?:modulepreload|prefetch|canonical)"[^>]*>|<!--.*?-->','',h,flags=re.S)
+              h=re.sub(r'<link rel="stylesheet"[^>]+>', '<link rel="stylesheet" href="club.css">',h)
+              h=h.replace('content="index, follow','content="noindex, follow')
+              h=re.sub(r'src="(?:https://leportiqueclub.fr)?/static/','src="static/',h)
+              h=re.sub(r'href="(?:/en/?|/|index.html)(#[^"]*)?"',lambda m:'href="'+(m[1] or name)+'"',h)
+              if Path('static/planning-2021.pdf').exists():
+                  h=re.sub('href="[^"]+\.pdf"','href="static/planning-2021.pdf"',h)
+              switch=''
+              if len(pages)==2:
+                  switch='<a href="en.html" lang="en">English</a>' if name=='index.html' else '<a href="index.html" lang="fr">Français</a>'
+              h=re.sub('<form>.*?</form>',switch,h,flags=re.S)
+              h=h.replace('<nav ','<nav id="mobile-menu" ',1)
+              h=h.replace('</body>','<script src="menu.js"></script></body>')
+              h=re.sub(r'(<(?:section|header|footer|main|nav|h[1-6]|p|link|meta)\b)',r'\n\1',h)
+              for src in re.findall('src="(static/[^"]+)"',h):
+                  assert Path(src).is_file(),src
+              Path(name).write_text(h)
+          Path('club.css').write_text(next(Path('_nuxt').glob('entry*.css')).read_text()+"""
+          nav[data-open] {display:flex;position:absolute;top:100%;left:0;right:0;background:#fff3ce;flex-direction:column;gap:14px;padding:20px;max-height:75vh;overflow:auto}
+          nav[data-open] a {margin:0}
+          """)
+          Path('menu.js').write_text("""const menu = document.querySelector('#mobile-menu');
+          const button = document.querySelector('button[aria-controls="mobile-menu"]');
+          function toggle(open) {
+            menu.toggleAttribute('data-open', open);
+            button.setAttribute('aria-expanded', String(open));
+          }
+          button.addEventListener('click', () => toggle(!menu.hasAttribute('data-open')));
+          menu.addEventListener('click', () => toggle(false));
+          document.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && menu.hasAttribute('data-open')) {
+              toggle(false);
+              button.focus();
+            }
+          });
+          window.addEventListener('resize', () => toggle(false));
+          """)
+          PY
+          git rm -r _nuxt
+          git add index.html club.css menu.js static
+          if test -f en.html; then git add en.html; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Importer la page du club et ses ressources publiques"
+          git commit -m "Rendre la page autonome pour GitHub Pages et vérifier les images"
           git push origin HEAD:refs/heads/reconstruction/site-original
