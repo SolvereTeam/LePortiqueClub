@@ -1,0 +1,33 @@
+name: Import ponctuel du site public
+on:
+  push:
+    branches: [reconstruction/site-original]
+    paths: [.github/workflows/import.yml]
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Importer uniquement la page et ses ressources locales
+        run: |
+          set -eu
+          mkdir capture
+          cd capture
+          wget --page-requisites --convert-links --no-host-directories --timeout=15 --tries=2 https://leportiqueclub.fr/
+          test -s index.html
+          grep -qi portique index.html
+          test ! -e .github
+          test ! -e .git
+          cd ..
+          test ! -e index.html
+          cp -r capture/* .
+          touch .nojekyll
+          git add .nojekyll index.html
+          for item in capture/*; do git add -- "$(basename "$item")"; done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Importer la page du club et ses ressources publiques"
+          git push origin HEAD:refs/heads/reconstruction/site-original
